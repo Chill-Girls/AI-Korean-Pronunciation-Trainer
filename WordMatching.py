@@ -2,8 +2,8 @@ import WordMetrics
 import numpy as np
 from string import punctuation
 from dtwalign import dtw_from_distance_matrix
-import time
 from typing import List, Tuple
+from functools import lru_cache
 
 offset_blank = 1
 TIME_THRESHOLD_MAPPING = 5.0
@@ -73,25 +73,69 @@ def get_resulting_string(mapped_indices: np.ndarray, words_estimated: list, word
     return mapped_words, mapped_words_indices
 
 
-def get_best_mapped_words(words_estimated: list, words_real: list,use_dtw:bool = True) -> list:
+def _key_from_words(words: list) -> Tuple[str, ...]:
+    return tuple(words)
 
+
+def _run_dtw_mapping(words_estimated: list, words_real: list) -> Tuple[List, List]:
     word_distance_matrix = get_word_distance_matrix(
         words_estimated, words_real)
 
-    start = time.time()
-    
-    if use_dtw:
-        alignment = (dtw_from_distance_matrix(
-                word_distance_matrix.T))
-            
-        mapped_indices = alignment.get_warping_path()[:len(words_estimated)]
-        duration_of_mapping = time.time()-start
-    # else 블록 제거됨 - cp_model(or-tools)이 설치되지 않았고 사용되지 않음
+    alignment = dtw_from_distance_matrix(
+        word_distance_matrix.T
+    )
+    mapped_indices = alignment.get_warping_path()[:len(words_estimated)]
 
-    mapped_words, mapped_words_indices = get_resulting_string(
+    return get_resulting_string(
         mapped_indices, words_estimated, words_real)
 
-    return mapped_words, mapped_words_indices
+
+@lru_cache(maxsize=512)
+def _cached_dtw_mapping(words_estimated_key: Tuple[str, ...], words_real_key: Tuple[str, ...]) -> Tuple[Tuple[str, ...], Tuple[int, ...]]:
+    words_estimated = list(words_estimated_key)
+    words_real = list(words_real_key)
+    mapped_words, mapped_indices = _run_dtw_mapping(words_estimated, words_real)
+    return tuple(mapped_words), tuple(mapped_indices)
+
+
+def _should_bypass_dtw(words_estimated: list, words_real: list) -> bool:
+    if len(words_estimated) != len(words_real):
+        return False
+    differences = sum(
+        1 for a, b in zip(words_estimated, words_real)
+        if WordMetrics.edit_distance_python(a, b) > 1
+    )
+    return differences == 0
+
+
+def _direct_alignment(words_estimated: list, words_real: list) -> Tuple[List, List]:
+    if isinstance(words_estimated, str) and isinstance(words_real, str):
+        mapped_words = list(words_estimated[:len(words_real)])
+    else:
+        mapped_words = list(words_estimated[:len(words_real)])
+
+    mapped_indices = list(range(len(mapped_words)))
+    return mapped_words, mapped_indices
+
+
+def get_best_mapped_words(words_estimated: list, words_real: list,use_dtw:bool = True) -> list:
+
+    if not words_real:
+        return [], []
+
+    if _should_bypass_dtw(words_estimated, words_real):
+        return _direct_alignment(words_estimated, words_real)
+
+    words_estimated_key = _key_from_words(words_estimated)
+    words_real_key = _key_from_words(words_real)
+
+    if use_dtw:
+        mapped_words, mapped_indices = _cached_dtw_mapping(
+            words_estimated_key, words_real_key)
+        return list(mapped_words), list(mapped_indices)
+
+    # fallback
+    return _run_dtw_mapping(words_estimated, words_real)
 
 
 # 더 빠르지만 최적은 아님
