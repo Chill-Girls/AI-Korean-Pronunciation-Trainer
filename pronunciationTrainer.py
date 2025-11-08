@@ -209,6 +209,9 @@ class PronunciationTrainer:
         percentage_of_correct_pronunciations = (
             number_of_phonemes-total_mismatches)/number_of_phonemes*100
 
+        percentage_of_correct_pronunciations = np.maximum(
+            percentage_of_correct_pronunciations, 0.0)
+
         return np.round(percentage_of_correct_pronunciations), current_words_pronunciation_accuracy
 
     def removePunctuation(self, word: str) -> str:
