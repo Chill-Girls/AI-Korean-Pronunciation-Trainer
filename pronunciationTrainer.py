@@ -14,9 +14,14 @@ import AIModels
 import RuleBasedModels
 from string import punctuation
 import time
+from threading import Lock
 
 
-def getTrainer(language: str, enable_noise_reduction: bool = None, 
+_TRAINER_CACHE = {}
+_TRAINER_CACHE_LOCK = Lock()
+
+
+def getTrainer(language: str, enable_noise_reduction: bool = None,
                vad_aggressiveness: str = None, model_size: str = None):
     """
     발음 트레이너 인스턴스를 생성합니다.
@@ -50,22 +55,36 @@ def getTrainer(language: str, enable_noise_reduction: bool = None,
         if model_size is None:
             model_size = "small"
 
-    asr_model = mo.getASRModel(
-        language, 
-        use_whisper=True,
-        use_faster_whisper=True,
-        model_size=model_size,
-        enable_noise_reduction=enable_noise_reduction,
-        vad_aggressiveness=vad_aggressiveness
+    cache_key = (
+        language,
+        bool(enable_noise_reduction),
+        vad_aggressiveness,
+        model_size
     )
-    
-    if language == 'ko':
-        phonem_converter = RuleBasedModels.KoreanPhonemConverter()
-    else:
-        raise ValueError('한국어만 지원됩니다')
 
-    trainer = PronunciationTrainer(
-        asr_model, phonem_converter)
+    with _TRAINER_CACHE_LOCK:
+        cached_trainer = _TRAINER_CACHE.get(cache_key)
+        if cached_trainer is not None:
+            return cached_trainer
+
+        asr_model = mo.getASRModel(
+            language,
+            use_whisper=True,
+            use_faster_whisper=True,
+            model_size=model_size,
+            enable_noise_reduction=enable_noise_reduction,
+            vad_aggressiveness=vad_aggressiveness
+        )
+
+        if language == 'ko':
+            phonem_converter = RuleBasedModels.KoreanPhonemConverter()
+        else:
+            raise ValueError('한국어만 지원됩니다')
+
+        trainer = PronunciationTrainer(
+            asr_model, phonem_converter)
+
+        _TRAINER_CACHE[cache_key] = trainer
 
     return trainer
 
@@ -90,13 +109,7 @@ class PronunciationTrainer:
     def getTranscriptAndWordsLocations(self, audio_length_in_samples: int):
 
         audio_transcript = self.asr_model.getTranscript()
-        word_locations_in_samples = self.asr_model.getWordLocations()
-
-        fade_duration_in_samples = 0.05*self.sampling_rate
-        word_locations_in_samples = [(int(np.maximum(0, word['start_ts']-fade_duration_in_samples)), int(np.minimum(
-            audio_length_in_samples-1, word['end_ts']+fade_duration_in_samples))) for word in word_locations_in_samples]
-
-        return audio_transcript, word_locations_in_samples
+        return audio_transcript, []
 
     def getWordsRelativeIntonation(self, Audio: torch.tensor, word_locations: list):
         intonations = torch.zeros((len(word_locations), 1))
@@ -117,18 +130,11 @@ class PronunciationTrainer:
 
     def processAudioForGivenText(self, recordedAudio: torch.Tensor = None, real_text=None):
 
-        start = time.time()
-        recording_transcript, recording_ipa, word_locations = self.getAudioTranscript(
+        recording_transcript, recording_ipa, _ = self.getAudioTranscript(
             recordedAudio)
-        print('NN 오디오 전사 시간: ', str(time.time()-start))
 
-        start = time.time()
         real_and_transcribed_words, real_and_transcribed_words_ipa, mapped_words_indices = self.matchSampleAndRecordedWords(
             real_text, recording_transcript)
-        print('전사 매칭 시간: ', str(time.time()-start))
-
-        start_time, end_time = self.getWordLocationsFromRecordInSeconds(
-            word_locations, mapped_words_indices)
 
         pronunciation_accuracy, current_words_pronunciation_accuracy = self.getPronunciationAccuracy(
             real_and_transcribed_words)  # _ipa 사용
@@ -138,7 +144,7 @@ class PronunciationTrainer:
 
         result = {'recording_transcript': recording_transcript,
                   'real_and_transcribed_words': real_and_transcribed_words,
-                  'recording_ipa': recording_ipa, 'start_time': start_time, 'end_time': end_time,
+                  'recording_ipa': recording_ipa,
                   'real_and_transcribed_words_ipa': real_and_transcribed_words_ipa, 'pronunciation_accuracy': pronunciation_accuracy,
                   'pronunciation_categories': pronunciation_categories}
 
@@ -158,16 +164,6 @@ class PronunciationTrainer:
             current_recorded_transcript)
 
         return current_recorded_transcript, current_recorded_ipa, current_recorded_word_locations
-
-    def getWordLocationsFromRecordInSeconds(self, word_locations, mapped_words_indices) -> list:
-        start_time = []
-        end_time = []
-        for word_idx in range(len(mapped_words_indices)):
-            start_time.append(float(word_locations[mapped_words_indices[word_idx]]
-                                    [0])/self.sampling_rate)
-            end_time.append(float(word_locations[mapped_words_indices[word_idx]]
-                                  [1])/self.sampling_rate)
-        return ' '.join([str(time) for time in start_time]), ' '.join([str(time) for time in end_time])
 
     ##################### ASR 함수 종료 ###########################
 

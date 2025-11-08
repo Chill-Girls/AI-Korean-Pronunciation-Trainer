@@ -8,9 +8,8 @@ class WhisperASRModel(IASRModel):
     def __init__(self, model_name="openai/whisper-base"):
         # 자동 감지를 건너뛰고 처리 속도를 높이기 위해 한국어로 초기화
         self.asr = pipeline(
-            "automatic-speech-recognition", 
-            model=model_name, 
-            return_timestamps="word",
+            "automatic-speech-recognition",
+            model=model_name,
             generate_kwargs={"language": "korean", "task": "transcribe"}
         )
         self._transcript = ""
@@ -23,10 +22,7 @@ class WhisperASRModel(IASRModel):
             audio = audio.detach().cpu().numpy()
         result = self.asr(audio[0])
         self._transcript = result["text"]
-        self._word_locations = [{"word": word_info["text"], 
-                     "start_ts": word_info["timestamp"][0] * self.sample_rate if word_info["timestamp"][0] is not None else None,
-                     "end_ts": (word_info["timestamp"][1] * self.sample_rate if word_info["timestamp"][1] is not None else (word_info["timestamp"][0] + 1) * self.sample_rate),
-                     "tag": "processed"} for word_info in result["chunks"]]
+        self._word_locations = []
 
     def getTranscript(self) -> str:
         return self._transcript
@@ -169,7 +165,7 @@ class FasterWhisperASRModel(IASRModel):
         }
 
     def processAudio(self, audio: Union[np.ndarray, torch.Tensor]):
-        """오디오를 처리하고 단어 수준 타임스탬프로 전사합니다."""
+        """오디오를 처리하고 전사합니다."""
         # 텐서를 numpy 배열로 변환
         if isinstance(audio, torch.Tensor):
             audio = audio.detach().cpu().numpy()
@@ -190,42 +186,20 @@ class FasterWhisperASRModel(IASRModel):
         if self.enable_noise_reduction:
             audio = self._reduce_noise(audio)
         
-        # 전사 수행 (단어 수준 타임스탬프 포함, 향상된 VAD 사용)
+        # 전사 수행 (향상된 VAD 사용)
         segments, info = self.model.transcribe(
             audio,
             language="ko",
             task="transcribe",
-            word_timestamps=True,
             vad_filter=True,  # 음성 활동 감지로 정확도 향상
             vad_parameters=self.vad_parameters
         )
         
         # 결과 수집
-        transcript_parts = []
-        word_locations = []
-        
-        for segment in segments:
-            if hasattr(segment, 'words') and segment.words:
-                for word in segment.words:
-                    transcript_parts.append(word.word.strip())
-                    word_locations.append({
-                        "word": word.word.strip(),
-                        "start_ts": word.start * self.sample_rate,
-                        "end_ts": word.end * self.sample_rate,
-                        "tag": "processed"
-                    })
-            else:
-                # 단어 타임스탬프가 없는 경우 세그먼트 수준 사용
-                transcript_parts.append(segment.text.strip())
-                word_locations.append({
-                    "word": segment.text.strip(),
-                    "start_ts": segment.start * self.sample_rate,
-                    "end_ts": segment.end * self.sample_rate,
-                    "tag": "processed"
-                })
+        transcript_parts = [segment.text.strip() for segment in segments]
         
         self._transcript = " ".join(transcript_parts)
-        self._word_locations = word_locations
+        self._word_locations = []
 
     def getTranscript(self) -> str:
         return self._transcript

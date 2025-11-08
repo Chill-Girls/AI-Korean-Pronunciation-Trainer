@@ -28,7 +28,8 @@ let languageFound = true;
 let currentSoundRecorded = false;
 let currentText, currentIpa, real_transcripts_ipa, matched_transcripts_ipa;
 let wordCategories;
-let startTime, endTime;
+let startTime = null,
+  endTime = null;
 
 // API 관련 변수
 let AILanguage = "ko"; // 한국어 전용
@@ -418,8 +419,8 @@ const startMediaDevice = () => {
               lettersOfWordAreCorrect =
                 data.is_letter_correct_all_words.split(" ");
 
-              startTime = data.start_time;
-              endTime = data.end_time;
+              startTime = data.start_time ?? null;
+              endTime = data.end_time ?? null;
 
               real_transcripts_ipa = data.real_transcripts_ipa.split(" ");
               matched_transcripts_ipa = data.matched_transcripts_ipa.split(" ");
@@ -590,8 +591,31 @@ const playWithMozillaApi = (text) => {
 };
 
 const playRecordedWord = (word_idx) => {
-  wordStartTime = parseFloat(startTime.split(" ")[word_idx]);
-  wordEndTime = parseFloat(endTime.split(" ")[word_idx]);
+  if (!startTime || !endTime) {
+    playRecording();
+    return;
+  }
+
+  const startTimeParts = startTime.split(" ");
+  const endTimeParts = endTime.split(" ");
+
+  if (
+    word_idx >= startTimeParts.length ||
+    word_idx >= endTimeParts.length ||
+    startTimeParts[word_idx] === undefined ||
+    endTimeParts[word_idx] === undefined
+  ) {
+    playRecording();
+    return;
+  }
+
+  wordStartTime = parseFloat(startTimeParts[word_idx]);
+  wordEndTime = parseFloat(endTimeParts[word_idx]);
+
+  if (Number.isNaN(wordStartTime) || Number.isNaN(wordEndTime)) {
+    playRecording();
+    return;
+  }
 
   playRecording(wordStartTime, wordEndTime);
 };
